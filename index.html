@@ -575,15 +575,22 @@ try { const s = JSON.parse(localStorage.getItem(JKEY) || 'null'); if (s && isFin
 const setJudgeOff = v => { judgeOffMs = Math.max(-200, Math.min(200, Math.round(v))); try { localStorage.setItem(JKEY, JSON.stringify({ off: judgeOffMs })); } catch (e) {} };
 let midiName = '', midiErr = '', keyTest = false;
 const J = { on: false, judged: null, missIdx: 0, cnt: [0, 0, 0, 0], combo: 0, maxCombo: 0, perfRun: 0,
-  errs: [], ticks: [], pops: [], fast: 0, late: 0, result: null, comboT: 0 };
+  errs: [], ticks: [], fast: 0, late: 0, result: null, comboT: 0,
+  total: 1, score: 0, disp: 0, big: null, beams: [], parts: [], banner: null, kickT: -1e9, shakeT: -1e9, shakeA: 0, lastT: 0 };
 const judgeActive = () => !!midiName || keyTest;
 
-function judgeReset(fromBeat) {
+function judgeReset(fromBeat, jumped) {
   J.judged = new Uint8Array(NOTES.length);
   J.missIdx = lowerBound(NOTES, fromBeat);
   for (let i = 0; i < J.missIdx; i++) J.judged[i] = 1;     // 開始位置より前は対象外
   J.cnt = [0, 0, 0, 0]; J.combo = 0; J.maxCombo = 0; J.perfRun = 0;
-  J.errs = []; J.ticks = []; J.pops = []; J.fast = 0; J.late = 0; J.result = null;
+  J.errs = []; J.ticks = []; J.fast = 0; J.late = 0; J.result = null;
+  J.total = Math.max(1, NOTES.length - J.missIdx); J.score = 0; J.disp = 0;
+  J.big = null; J.beams = []; J.parts = []; J.banner = null;
+  J.kind = new Int8Array(NOTES.length).fill(-1); J.k0 = J.missIdx;
+  J.mode = APP.mode === 'main' && !jumped && fromBeat < 0.01 ? 'main' : 'practice';   // 本番モードで1小節目から通したときだけ記録
+  J.bestScore = J.mode === 'main' ? ((loadBest()[SONG.title] || {}).score || 0) : 0; J.newRec = false;
+  hideResult();
 }
 // 今「聞こえている」AudioContext時刻（performance.now 系の時刻 ts における値）
 function heardTime(ts) {
@@ -593,16 +600,27 @@ function heardTime(ts) {
   }
   return ctx.currentTime - (performance.now() - ts) / 1000 - (ctx.outputLatency || ctx.baseLatency || 0);
 }
+function judgeShake(a) { J.shakeT = performance.now(); J.shakeA = Math.max(a, J.shakeA); }
+function judgeBanner(txt, c) { J.banner = { txt, c, t: performance.now() }; }
 function judgeAddPop(laneId, kind, err) {
-  const c = kind < 3 ? JW[kind][2] : '#b04a8a', txt = kind < 3 ? JW[kind][1] : 'MISS';
-  J.pops.push({ lane: laneId, txt, c, t: performance.now(), fl: kind > 0 && kind < 3 ? (err < 0 ? 'FAST' : 'LATE') : '' });
-  if (J.pops.length > 40) J.pops.shift();
+  const now = performance.now();
+  const c = kind < 3 ? JW[kind][2] : '#c0508f', txt = kind < 3 ? JW[kind][1] : 'MISS';
+  if (kind < 3) J.big = { txt, c, t: now, kind, fl: kind > 0 ? (err < 0 ? 'FAST' : 'LATE') : '' };   // MISSは中央に出さない
+  J.beams.push({ lane: laneId, t: now, kind });
+  if (J.beams.length > 24) J.beams.shift();
+  const n = [16, 9, 4, 0][kind], lc = byId[laneId].color;
+  for (let i = 0; i < n && J.parts.length < 260; i++) {
+    const a = -Math.PI / 2 + (Math.random() - 0.5) * 2.6, v = 140 + Math.random() * (kind === 0 ? 360 : 220);
+    J.parts.push({ lane: laneId, x: 0, y: 0, vx: Math.cos(a) * v, vy: Math.sin(a) * v, t: now, life: 450 + Math.random() * 350,
+      c: Math.random() < 0.5 ? lc : (kind === 0 ? '#fff6c8' : c), s: 2 + Math.random() * 3 });
+  }
 }
 function judgeHit(laneId, ts, vel) {
   triggerHit(laneId, vel);
   if (!playing || !ctx) return;
   const t = heardTime(ts) - judgeOffMs / 1000;
   if (!J.on) { J.on = true; judgeReset(Math.max(0, beatAt(t))); }
+  if (laneId === 'KICK') J.kickT = performance.now();
   return judgeAt(laneId, t);
 }
 function judgeAt(laneId, t) {
@@ -616,11 +634,16 @@ function judgeAt(laneId, t) {
   if (best < 0 || Math.abs(bestErr) > JW[2][0]) return;     // 対応するノートなし（お手つきは無視）
   J.judged[best] = 1;
   const ae = Math.abs(bestErr), k = ae <= JW[0][0] ? 0 : ae <= JW[1][0] ? 1 : 2;
+  J.kind[best] = k;
   J.cnt[k]++; J.combo++; J.maxCombo = Math.max(J.maxCombo, J.combo); J.comboT = performance.now();
   J.perfRun = k === 0 ? J.perfRun + 1 : 0;
+  J.score += [1, 0.7, 0.4][k] / J.total * 1000000;
   J.errs.push(bestErr); if (k > 0) { if (bestErr < 0) J.fast++; else J.late++; }
   J.ticks.push({ e: bestErr, t: performance.now(), c: JW[k][2] }); if (J.ticks.length > 30) J.ticks.shift();
   judgeAddPop(laneId, k, bestErr);
+  if (J.combo % 50 === 0) { judgeBanner(J.combo + ' COMBO!', '#ffd54f'); judgeShake(J.combo % 100 === 0 ? 7 : 4); }
+  if (J.perfRun === 30) { judgeBanner('FEVER!!', '#ff7043'); judgeShake(6); }
+  if (J.bestScore > 0 && !J.newRec && J.score > J.bestScore) { J.newRec = true; judgeBanner('NEW RECORD!', '#80deea'); judgeShake(5); }
 }
 // 叩かれずに通り過ぎたノートをMISSにする
 function judgeTick() {
@@ -629,8 +652,7 @@ function judgeTick() {
   while (J.missIdx < NOTES.length && NOTES[J.missIdx][0] < lim) {
     const i = J.missIdx++;
     if (J.judged[i]) continue;
-    J.judged[i] = 2; J.cnt[3]++;
-    if (J.combo >= 10) J.pops.push({ lane: null, txt: 'BREAK', c: '#b04a8a', t: performance.now(), fl: '' });
+    J.judged[i] = 2; J.kind[i] = 3; J.cnt[3]++;
     J.combo = 0; J.perfRun = 0;
     judgeAddPop(ALL[NOTES[i][1]].id, 3, 0);
   }
@@ -640,22 +662,63 @@ function judgeFinish() {
   if (!J.on || n < 8) return;
   const acc = (J.cnt[0] + J.cnt[1] * 0.7 + J.cnt[2] * 0.4) / n * 100;
   const hitErr = J.errs.length ? J.errs.reduce((a, b) => a + b, 0) / J.errs.length * 1000 : 0;
-  J.result = { cnt: J.cnt.slice(), n, acc, maxCombo: J.maxCombo, fast: J.fast, late: J.late, avg: hitErr };
+  const rank = acc >= 95 ? 'S' : acc >= 85 ? 'A' : acc >= 70 ? 'B' : acc >= 50 ? 'C' : 'D';
+  const fc = J.cnt[3] === 0 ? (J.cnt[1] + J.cnt[2] === 0 ? 'EXCELLENT!' : 'FULL COMBO!') : '';
+  // 小節ごと・楽器ごとの集計
+  const bar0 = J.k0 < NOTES.length ? Math.floor(NOTES[J.k0][0] / BPB) : 0;
+  const bars = Array.from({ length: Math.max(1, SONG.bars - bar0) }, () => [0, 0, 0, 0]), lanes = {};
+  for (let i = J.k0; i < NOTES.length; i++) {
+    const k = J.kind[i]; if (k < 0) continue;
+    const bi = Math.floor(NOTES[i][0] / BPB) - bar0; if (bars[bi]) bars[bi][k]++;
+    const id = ALL[NOTES[i][1]].id, v = lanes[id] || (lanes[id] = { n: 0, s: 0 });
+    v.n++; v.s += [1, 0.7, 0.4, 0][k]; if (k < 3) v.h = (v.h || 0) + 1;
+  }
+  for (const id in lanes) lanes[id].acc = lanes[id].s / lanes[id].n;
+  const hist = new Array(20).fill(0);
+  J.errs.forEach(e => { hist[Math.max(0, Math.min(19, Math.floor((e * 1000 + 100) / 10)))]++; });
+  const score = Math.round(J.score), all = loadBest(), key = SONG.title, prev = all[key] || null;
+  const save = J.mode === 'main' && !!midiName;
+  const newRec = save && (!prev || score > prev.score);
+  if (newRec) { all[key] = { score, rank, acc: Math.round(acc * 10) / 10, d: Date.now() }; try { localStorage.setItem(BKEY, JSON.stringify(all)); } catch (e) {} }
+  J.result = { cnt: J.cnt.slice(), n, acc, maxCombo: J.maxCombo, fast: J.fast, late: J.late, avg: hitErr,
+    score, rank, fc, t: performance.now(), mode: J.mode, newRec, prevBest: prev, bars, bar0, lanes, hist };
+  showResult(J.result);
 }
 // 再生開始・停止の切り替わりを draw から検知する
-let jWasPlaying = false;
+let jWasPlaying = false, jLastPos = 0;
 function judgeFrame(pos) {
-  if (playing && !jWasPlaying) { J.on = judgeActive(); if (J.on) judgeReset(Math.max(0, pos)); }
-  jWasPlaying = playing;
+  if (playing && !jWasPlaying) {
+    if (!(APP.mode === 'main' && J.on && J.judged && !J.result && jLastPos > 0)) { J.on = judgeActive(); if (J.on) judgeReset(Math.max(0, pos)); }   // 本番の一時停止→再開は続きから
+  }
+  else if (playing && J.on && pos >= 0 && (pos < jLastPos - 0.5 || pos > jLastPos + 4)) judgeReset(Math.max(0, pos), true);   // 再生中の小節ジャンプ
+  jWasPlaying = playing; jLastPos = pos;
   judgeTick();
 }
 function judgeDraw(W, H, judgeY, laneW, now) {
   const liX = id => (LANES.findIndex(l => l.id === id) + 0.5) * laneW;
+  const dt = Math.min(0.05, (now - (J.lastT || now)) / 1000); J.lastT = now;
   // 入力の状態（右上）
   g.font = '11px system-ui, sans-serif'; g.textAlign = 'right';
   g.fillStyle = midiName ? '#8fd19e' : '#777';
   g.fillText(midiName ? '🥁 ' + midiName : keyTest ? 'キー入力テスト中' : (midiErr ? 'MIDI: ' + midiErr : ''), W - 6, 14);
+  // 画面の揺れ
+  { const a = now - J.shakeT < 260 ? J.shakeA * (1 - (now - J.shakeT) / 260) : 0;
+    if (a <= 0) J.shakeA = 0;
+    cv.style.transform = a > 0 ? `translate(${((Math.random() - 0.5) * 2 * a).toFixed(1)}px,${((Math.random() - 0.5) * 2 * a).toFixed(1)}px)` : ''; }
+  // 拍に合わせて判定ラインが脈打つ／曲の進み具合
+  { const vb = viewBeat();
+    if (playing && vb >= 0) {
+      const f = vb - Math.floor(vb), down = ((Math.floor(vb) % BPB) + BPB) % BPB === 0, a = Math.pow(1 - f, 3) * (down ? 0.55 : 0.3);
+      const gr = g.createLinearGradient(0, judgeY - 26, 0, judgeY + 26);
+      gr.addColorStop(0, 'rgba(255,255,255,0)'); gr.addColorStop(0.5, `rgba(255,255,255,${a})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, judgeY - 26, W, 52);
+    }
+    const p = Math.max(0, Math.min(1, vb / LENGTH));
+    g.fillStyle = 'rgba(255,255,255,.10)'; g.fillRect(0, H - 3, W, 3);
+    g.fillStyle = '#8c9eff'; g.fillRect(0, H - 3, W * p, 3);
+  }
   if (!J.on || (!playing && !J.result)) return;
+  const fever = playing && J.perfRun >= 30;
   // PERFECT連続での盛り上げ（背景の光）
   const run = J.perfRun;
   if (playing && run >= 10) {
@@ -669,46 +732,96 @@ function judgeDraw(W, H, judgeY, laneW, now) {
       for (let x = 0; x <= W; x += 8) g.lineTo(x, judgeY - 4 - 6 * Math.abs(Math.sin(x / 23 + now / 70)) * pulse);
       g.stroke();
     }
-  }
-  // 判定文字
-  g.textAlign = 'center';
-  for (let i = J.pops.length - 1; i >= 0; i--) {
-    const p = J.pops[i], age = (now - p.t) / 450;
-    if (age >= 1) { J.pops.splice(i, 1); continue; }
-    g.globalAlpha = 1 - age * age;
-    if (p.lane === null) { g.fillStyle = p.c; g.font = 'bold 22px system-ui, sans-serif'; g.fillText(p.txt, W / 2, H * 0.32 + 30); continue; }
-    const x = liX(p.lane), y = judgeY - 34 - age * 26, perf = p.txt === 'PERFECT';
-    const fs = Math.max(10, Math.min(laneW * 0.24, perf ? 18 : 15)) * (perf ? 1 + 0.25 * (1 - age) : 1);
-    g.font = `bold ${fs}px system-ui, sans-serif`;
-    if (perf) { g.shadowColor = '#ffd54f'; g.shadowBlur = 12; }
-    g.fillStyle = p.c; g.fillText(p.txt, x, y);
-    g.shadowBlur = 0;
-    if (p.fl) { g.font = '10px system-ui, sans-serif'; g.fillStyle = p.fl === 'FAST' ? '#81d4fa' : '#ffab91'; g.fillText(p.fl, x, y + 12); }
-    if (perf && age < 0.5) {                 // 火花
-      g.strokeStyle = '#fff3c4'; g.lineWidth = 2;
-      for (let k = 0; k < 8; k++) {
-        const a = k * Math.PI / 4 + 0.3, r0 = 10 + age * 60, r1 = r0 + 10;
-        g.beginPath(); g.moveTo(x + Math.cos(a) * r0, judgeY + Math.sin(a) * r0); g.lineTo(x + Math.cos(a) * r1, judgeY + Math.sin(a) * r1); g.stroke();
+    if (fever) {                                  // FEVER中はレーンの縁が虹色に流れる
+      for (let i = 0; i <= LANES.length; i++) {
+        g.fillStyle = `hsla(${(now / 6 + i * 45) % 360},90%,60%,.55)`; g.fillRect(i * laneW - 1, 0, 2, judgeY);
       }
     }
   }
-  g.globalAlpha = 1;
+  // キックで足元が光る
+  if (playing && now - J.kickT < 220) {
+    const a = 1 - (now - J.kickT) / 220, gr = g.createLinearGradient(0, H, 0, judgeY - 60);
+    gr.addColorStop(0, `rgba(229,115,115,${0.45 * a})`); gr.addColorStop(1, 'rgba(229,115,115,0)');
+    g.fillStyle = gr; g.fillRect(0, judgeY - 60, W, H - judgeY + 60);
+  }
+  g.globalCompositeOperation = 'lighter';
+  // レーンの光の柱
+  for (let i = J.beams.length - 1; i >= 0; i--) {
+    const bm = J.beams[i], age = (now - bm.t) / (bm.kind === 0 ? 320 : 240);
+    if (age >= 1) { J.beams.splice(i, 1); continue; }
+    if (bm.kind === 3) {                          // MISSはレーンに小さく薄く出すだけ
+      g.globalAlpha = 0.35 * (1 - age); g.fillStyle = '#9a9aae'; g.textAlign = 'center';
+      g.font = '10px system-ui, sans-serif'; g.fillText('miss', liX(bm.lane), judgeY - 26);
+      continue;
+    }
+    const x = liX(bm.lane) - laneW / 2, top = judgeY - judgeY * (bm.kind === 0 ? 1 : 0.6) * (0.5 + 0.5 * (1 - age));
+    const gr = g.createLinearGradient(0, judgeY, 0, top), col = byId[bm.lane].color;
+    gr.addColorStop(0, col); gr.addColorStop(1, 'rgba(0,0,0,0)');
+    g.globalAlpha = (1 - age) * (bm.kind === 0 ? 0.75 : 0.45);
+    g.fillStyle = gr; g.fillRect(x + laneW * 0.08 * age, top, laneW * (1 - 0.16 * age), judgeY - top);
+    if (bm.kind === 0) {                          // PERFECTは輪が広がる
+      g.strokeStyle = '#fff3c4'; g.lineWidth = 3 * (1 - age);
+      g.beginPath(); g.arc(x + laneW / 2, judgeY, laneW * (0.35 + 0.9 * age), 0, Math.PI * 2); g.stroke();
+    }
+  }
+  // 火花
+  for (let i = J.parts.length - 1; i >= 0; i--) {
+    const p = J.parts[i], age = (now - p.t) / p.life;
+    if (age >= 1) { J.parts.splice(i, 1); continue; }
+    p.vy += 900 * dt; p.x += p.vx * dt; p.y += p.vy * dt;
+    g.globalAlpha = 1 - age; g.fillStyle = p.c;
+    g.fillRect(liX(p.lane) + p.x - p.s / 2, judgeY + p.y - p.s / 2, p.s, p.s);
+  }
+  g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+  g.textAlign = 'center';
+  const cy = H * 0.44;
+  // 判定文字（中央に大きく）
+  if (J.big && now - J.big.t < 700) {
+    const b = J.big, age = (now - b.t) / 700, pop = Math.max(0, 1 - (now - b.t) / 110);
+    const fs = Math.min(W * 0.11, 44) * (1 + 0.45 * pop);
+    g.globalAlpha = age < 0.7 ? 1 : (1 - age) / 0.3;
+    const sx = b.kind === 3 ? Math.sin(now / 18) * 5 * (1 - age) : 0;
+    g.font = `italic 900 ${fs}px system-ui, sans-serif`;
+    g.lineWidth = 6; g.strokeStyle = 'rgba(0,0,0,.65)'; g.strokeText(b.txt, W / 2 + sx, cy);
+    if (b.kind === 0) {
+      const gr = g.createLinearGradient(0, cy - fs, 0, cy);
+      gr.addColorStop(0, '#fffbe6'); gr.addColorStop(0.5, `hsl(${(now / 3) % 360},100%,72%)`); gr.addColorStop(1, '#ffc107');
+      g.fillStyle = gr;
+    } else g.fillStyle = b.c;
+    g.fillText(b.txt, W / 2 + sx, cy);
+    if (b.fl) { g.font = 'bold 13px system-ui, sans-serif'; g.fillStyle = b.fl === 'FAST' ? '#81d4fa' : '#ffab91'; g.fillText(b.fl, W / 2, cy + 18); }
+    g.globalAlpha = 1;
+  }
   // コンボ
   if (playing && J.combo >= 2) {
-    const big = J.combo % 10 === 0 ? Math.max(0, 1 - (now - J.comboT) / 250) : 0;
-    g.font = `bold ${Math.round(34 * (1 + 0.35 * big))}px system-ui, sans-serif`;
-    g.fillStyle = J.perfRun >= 30 ? '#ffd54f' : 'rgba(255,255,255,.85)';
-    g.fillText(String(J.combo), W / 2, H * 0.32);
-    g.font = '11px system-ui, sans-serif'; g.fillStyle = '#aab'; g.fillText('COMBO', W / 2, H * 0.32 + 14);
-    if ((J.combo === 50 || J.combo === 100 || J.combo % 100 === 0) && now - J.comboT < 600) {   // 節目の波紋
-      const a = (now - J.comboT) / 600;
-      g.globalAlpha = 1 - a; g.strokeStyle = '#ffd54f'; g.lineWidth = 3;
-      g.beginPath(); g.arc(W / 2, H * 0.32 - 10, 30 + a * W * 0.5, 0, Math.PI * 2); g.stroke(); g.globalAlpha = 1;
-    }
+    const pop = Math.max(0, 1 - (now - J.comboT) / 120), big = J.combo % 10 === 0 ? 0.35 : 0.12;
+    const fs = Math.round(Math.min(W * 0.13, 52) * (1 + big * pop));
+    g.font = `900 ${fs}px system-ui, sans-serif`;
+    g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,.6)'; g.strokeText(String(J.combo), W / 2, cy + 22 + fs);
+    g.fillStyle = fever ? `hsl(${(now / 4) % 360},100%,70%)` : J.combo >= 100 ? '#ffd54f' : '#fff';
+    g.fillText(String(J.combo), W / 2, cy + 22 + fs);
+    g.font = 'bold 12px system-ui, sans-serif'; g.fillStyle = '#ccd'; g.fillText('COMBO', W / 2, cy + 38 + fs);
+  }
+  // 節目のバナー
+  if (J.banner && now - J.banner.t < 1100) {
+    const bn = J.banner, age = (now - bn.t) / 1100;
+    const x = age < 0.2 ? W * (1.5 - 5 * age) : age > 0.8 ? W * (0.5 - (age - 0.8) * 5) : W / 2;
+    const y = H * 0.22;
+    g.fillStyle = 'rgba(0,0,0,.45)'; g.fillRect(0, y - 30, W, 42);
+    g.font = `italic 900 ${Math.min(W * 0.1, 40)}px system-ui, sans-serif`;
+    g.lineWidth = 5; g.strokeStyle = 'rgba(0,0,0,.7)'; g.strokeText(bn.txt, x, y);
+    g.fillStyle = bn.c; g.fillText(bn.txt, x, y);
+  }
+  // スコア（左上）
+  J.disp += (J.score - J.disp) * Math.min(1, dt * 10);
+  if (playing) {
+    g.textAlign = 'left'; g.font = 'bold 15px ui-monospace, monospace'; g.fillStyle = '#fff';
+    g.fillText(String(Math.round(J.disp)).padStart(7, '0'), 30, 16);
+    g.textAlign = 'center';
   }
   // FAST/LATE メーター（上部中央）
   if (playing) {
-    const mw = Math.min(180, W * 0.5), mx = W / 2, my = 24;
+    const mw = Math.min(180, W * 0.4), mx = W / 2, my = 34;
     g.fillStyle = 'rgba(255,255,255,.12)'; g.fillRect(mx - mw / 2, my - 4, mw, 8);
     g.fillStyle = '#fff'; g.fillRect(mx - 1, my - 7, 2, 14);
     g.font = '9px system-ui, sans-serif'; g.fillStyle = '#81d4fa'; g.textAlign = 'left'; g.fillText('FAST', mx - mw / 2, my - 8);
@@ -720,22 +833,178 @@ function judgeDraw(W, H, judgeY, laneW, now) {
     }
     g.globalAlpha = 1;
   }
-  // 結果
-  if (!playing && J.result) {
-    const r = J.result, bw = Math.min(300, W - 24), bh = 210, bx = (W - bw) / 2, by = H * 0.18;
-    g.fillStyle = 'rgba(10,10,20,.88)'; rr(bx, by, bw, bh, 12); g.fill();
-    g.strokeStyle = '#ffd54f'; g.lineWidth = 2; rr(bx, by, bw, bh, 12); g.stroke();
-    g.fillStyle = '#fff'; g.font = 'bold 18px system-ui, sans-serif'; g.fillText('RESULT  ' + r.acc.toFixed(1) + '%', W / 2, by + 30);
-    g.font = '14px system-ui, sans-serif'; g.textAlign = 'left';
-    const rows = [['PERFECT', r.cnt[0], JW[0][2]], ['GREAT', r.cnt[1], JW[1][2]], ['GOOD', r.cnt[2], JW[2][2]], ['MISS', r.cnt[3], '#d070a8']];
-    rows.forEach((x, i) => { g.fillStyle = x[2]; g.fillText(x[0], bx + 24, by + 60 + i * 22); g.textAlign = 'right'; g.fillText(String(x[1]), bx + bw - 24, by + 60 + i * 22); g.textAlign = 'left'; });
-    g.fillStyle = '#ccd'; g.font = '12px system-ui, sans-serif';
-    g.fillText('最大コンボ ' + r.maxCombo + '　FAST ' + r.fast + ' / LATE ' + r.late, bx + 24, by + 158);
-    const avg = Math.round(r.avg);
-    g.fillText('平均のずれ ' + (avg > 0 ? '+' : '') + avg + 'ms' + (Math.abs(avg) >= 15 ? (avg > 0 ? '（遅め）' : '（早め）') : ''), bx + 24, by + 178);
-    g.fillStyle = '#889'; g.fillText('判定補正: 設定の「判定補正」で調整', bx + 24, by + 198);
-    g.textAlign = 'center';
+}
+// ---------- 結果画面（HTMLで重ねる）と自己ベスト ----------
+const BKEY = 'drumscore.best.v1';
+const loadBest = () => { try { return JSON.parse(localStorage.getItem(BKEY) || '{}') || {}; } catch (e) { return {}; } };
+let resEl = null;
+function hideResult() { if (resEl) resEl.style.display = 'none'; }
+function showResultOld(r) {   // 旧版（使わない）
+  if (!resEl) {
+    const st = document.createElement('style');
+    st.textContent = `#jres{position:fixed;inset:0;z-index:50;background:rgba(8,8,14,.94);color:#e8e8f0;overflow:auto;-webkit-overflow-scrolling:touch;font:14px system-ui,sans-serif}
+#jres .in{max-width:520px;margin:0 auto;padding:16px 16px 40px}
+#jres h2{margin:0;font-size:15px;color:#aab;font-weight:600}
+#jres .top{display:flex;align-items:center;gap:12px;margin:8px 0 4px}
+#jres .sc{font:700 30px ui-monospace,monospace}
+#jres .rk{font:italic 900 64px system-ui,sans-serif;margin-left:auto;line-height:1;animation:jrk .45s cubic-bezier(.2,1.6,.4,1) .2s both}
+@keyframes jrk{from{transform:scale(2.6);opacity:0}to{transform:none;opacity:1}}
+#jres .badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;background:#2a2a3a;color:#ccd;margin-right:6px}
+#jres .nr{color:#80deea;font-weight:800;animation:jbl .8s ease-in-out infinite alternate}
+@keyframes jbl{from{opacity:.55}to{opacity:1}}
+#jres .fc{font:italic 900 26px system-ui,sans-serif;background:linear-gradient(90deg,#ff8a80,#ffd54f,#69f0ae,#40c4ff,#ea80fc);-webkit-background-clip:text;background-clip:text;color:transparent;margin:6px 0}
+#jres table{width:100%;border-collapse:collapse;margin:8px 0}
+#jres td{padding:3px 0}#jres td+td{text-align:right;font-variant-numeric:tabular-nums}
+#jres h3{font-size:13px;color:#aab;margin:18px 0 6px;font-weight:600}
+#jres canvas{width:100%;display:block;background:#15151f;border-radius:8px}
+#jres .lane{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px}
+#jres .lane b{width:28px}#jres .lane .bar{flex:1;height:10px;background:#22222e;border-radius:5px;overflow:hidden}
+#jres .lane .bar i{display:block;height:100%}#jres .lane span{width:44px;text-align:right;font-variant-numeric:tabular-nums}
+#jres .note{color:#99a;font-size:12px;line-height:1.6;margin-top:6px}
+#jres button{margin-top:18px;width:100%;min-height:44px;border:0;border-radius:10px;background:#3b5bdb;color:#fff;font-size:15px}`;
+    document.head.appendChild(st);
+    resEl = document.createElement('div'); resEl.id = 'jres'; document.body.appendChild(resEl);
   }
+  const col = { S: '#ffd54f', A: '#ff8a65', B: '#64b5f6', C: '#81c784', D: '#999' }[r.rank];
+  const avg = Math.round(r.avg);
+  const best = r.prevBest;
+  resEl.innerHTML = `<div class="in">
+<h2>${SONG.title.replace(/</g, '&lt;')}</h2>
+<div style="margin-top:6px"><span class="badge">${r.mode === 'main' ? '本番' : '練習'}</span>${r.newRec ? '<span class="nr">NEW RECORD!</span>' : ''}</div>
+<div class="top"><div><div class="sc">${String(r.score).padStart(7, '0')}</div><div style="color:#aab;font-size:12px">正確度 ${r.acc.toFixed(1)}%${best ? '　自己ベスト ' + String(best.score).padStart(7, '0') + '（' + best.rank + '）' : ''}</div></div>
+<div class="rk" style="color:${col}">${r.rank}</div></div>
+${r.fc ? `<div class="fc">${r.fc}</div>` : ''}
+<table>${[['PERFECT', 0, JW[0][2]], ['GREAT', 1, JW[1][2]], ['GOOD', 2, JW[2][2]], ['MISS', 3, '#8a7f95']].map(x => `<tr><td style="color:${x[2]}">${x[0]}</td><td>${r.cnt[x[1]]}</td></tr>`).join('')}
+<tr><td style="color:#aab">最大コンボ</td><td>${r.maxCombo}</td></tr></table>
+<h3>小節ごとの出来（上ほど叩けている／下の色がミス）</h3><canvas id="jrBars" height="110"></canvas>
+<h3>楽器ごとの正確度</h3><div id="jrLanes"></div>
+<h3>タイミングのずれ（左が早い・右が遅い）</h3><canvas id="jrHist" height="90"></canvas>
+<div class="note">平均のずれ ${(avg > 0 ? '+' : '') + avg}ms${Math.abs(avg) >= 15 ? (avg > 0 ? '（遅め）' : '（早め）') : ''}　FAST ${r.fast} / LATE ${r.late}<br>
+${r.mode === 'main' ? '' : '自己ベストは「本番」で1曲通したときに記録されます。<br>'}ずれが続くときは、設定の「判定補正」で調整できます。</div>
+<div class="btns">${APP.mode === 'main' ? '<button type="button" id="jrRetry">もう一度</button>' : '<button type="button" id="jrClose">閉じる</button>'}<button type="button" class="sub" id="jrSel">曲選択へ</button></div></div>`;
+  resEl.style.display = 'block'; resEl.scrollTop = 0;
+  { const c = resEl.querySelector('#jrClose'), rt = resEl.querySelector('#jrRetry');
+    if (c) c.onclick = hideResult; if (rt) rt.onclick = retryMain; resEl.querySelector('#jrSel').onclick = openSelect; }
+  // 楽器ごと
+  resEl.querySelector('#jrLanes').innerHTML = LANES.map(l => {
+    const v = r.lanes[l.id]; if (!v || !v.n) return '';
+    const a = v.acc * 100;
+    return `<div class="lane"><b style="color:${l.color}">${l.label}</b><div class="bar"><i style="width:${a.toFixed(0)}%;background:${l.color}"></i></div><span>${a.toFixed(0)}%</span></div>`;
+  }).join('');
+  requestAnimationFrame(() => {
+    const prep = c => { const d = Math.min(2, devicePixelRatio || 1), w = c.clientWidth, h = c.height; c.width = w * d; c.height = h * d; c.style.height = h + 'px'; const x = c.getContext('2d'); x.scale(d, d); return [x, w, h]; };
+    { // 小節ごと
+      const [x, w, h] = prep(resEl.querySelector('#jrBars')), B = r.bars, n = B.length, bw = w / Math.max(1, n);
+      B.forEach((b, i) => {
+        const t = b[0] + b[1] + b[2] + b[3]; if (!t) return;
+        const ok = (b[0] + b[1] * 0.7 + b[2] * 0.4) / t, hh = h - 16;
+        x.fillStyle = ok >= 0.95 ? '#ffd54f' : ok >= 0.8 ? '#69f0ae' : ok >= 0.6 ? '#4fc3f7' : '#5c6bc0';
+        x.fillRect(i * bw + 0.5, hh - ok * (hh - 4), Math.max(1, bw - 1), ok * (hh - 4));
+        if (b[3]) { x.fillStyle = '#b05090'; x.fillRect(i * bw + 0.5, hh + 2, Math.max(1, bw - 1), Math.min(10, 3 + b[3] * 2)); }
+      });
+      x.fillStyle = '#778'; x.font = '9px system-ui'; x.textAlign = 'center';
+      for (let i = 0; i < n; i++) { const bar = r.bar0 + i + 1; if (bar % 10 === 0 || i === 0) x.fillText(String(bar), (i + 0.5) * bw, 9); }
+    }
+    { // ずれの分布
+      const [x, w, h] = prep(resEl.querySelector('#jrHist')), H = r.hist, mx = Math.max(1, ...H), bw = w / H.length;
+      H.forEach((v, i) => { const e = (i + 0.5) / H.length * 2 - 1; x.fillStyle = Math.abs(e) <= 0.3 ? '#ffe082' : Math.abs(e) <= 0.6 ? '#69f0ae' : '#4fc3f7';
+        const hh = v / mx * (h - 18); x.fillRect(i * bw + 1, h - 14 - hh, bw - 2, hh); });
+      x.fillStyle = '#fff'; x.fillRect(w / 2 - 0.5, 0, 1, h - 14);
+      x.fillStyle = '#889'; x.font = '9px system-ui'; x.textAlign = 'center';
+      x.fillText('-100ms', 18, h - 3); x.fillText('0', w / 2, h - 3); x.fillText('+100ms', w - 20, h - 3);
+    }
+  });
+}
+function showResult(r) {
+  if (!resEl) {
+    const st = document.createElement('style');
+    st.textContent = `#jres{position:fixed;inset:0;z-index:70;background:#07070c;color:#e8e8f0;overflow:auto;-webkit-overflow-scrolling:touch;font:14px system-ui,sans-serif}
+#jres .in{max-width:520px;margin:0 auto;padding:16px 16px 40px;position:relative}
+#jres .flash{position:fixed;inset:0;background:#fff;pointer-events:none;opacity:0;animation:jfl .5s ease-out .55s}
+@keyframes jfl{0%{opacity:.85}100%{opacity:0}}
+#jres .hero{text-align:center;padding-top:14px;animation:jshk .35s linear .55s}
+@keyframes jshk{0%,100%{transform:none}20%{transform:translate(-7px,4px)}40%{transform:translate(6px,-5px)}60%{transform:translate(-4px,-3px)}80%{transform:translate(3px,4px)}}
+#jres .lbl{font:700 12px system-ui;letter-spacing:.3em;color:#889;opacity:0;animation:jin .3s ease-out .1s forwards}
+#jres .rk{display:inline-block;font:italic 900 150px/1 system-ui,sans-serif;margin:4px 0 0;opacity:0;animation:jslam .45s cubic-bezier(.2,1.5,.35,1) .35s forwards}
+@keyframes jslam{0%{transform:scale(4) rotate(-12deg);opacity:0;filter:blur(6px)}60%{opacity:1;filter:none}100%{transform:none;opacity:1}}
+#jres .ring{position:absolute;left:50%;top:110px;width:10px;height:10px;margin:-5px 0 0 -5px;border-radius:50%;border:4px solid currentColor;opacity:0;animation:jring .7s ease-out .55s}
+@keyframes jring{0%{opacity:.9;transform:scale(1)}100%{opacity:0;transform:scale(40)}}
+#jres .fc{font:italic 900 28px system-ui,sans-serif;background:linear-gradient(90deg,#ff8a80,#ffd54f,#69f0ae,#40c4ff,#ea80fc);-webkit-background-clip:text;background-clip:text;color:transparent;margin:2px 0}
+#jres .rv{opacity:0;animation:jin .4s ease-out forwards}
+@keyframes jin{from{opacity:0;transform:translateY(16px)}to{opacity:1;transform:none}}
+#jres h2{margin:0;font-size:14px;color:#aab;font-weight:600}
+#jres .sc{font:700 32px ui-monospace,monospace;text-align:center}
+#jres .sub{text-align:center;color:#aab;font-size:12px}
+#jres .badge{display:inline-block;padding:2px 8px;border-radius:10px;font-size:11px;background:#2a2a3a;color:#ccd;margin-right:6px}
+#jres .nr{color:#80deea;font-weight:800;margin-right:6px;animation:jbl .8s ease-in-out infinite alternate}
+@keyframes jbl{from{opacity:.55}to{opacity:1}}
+#jres table{width:100%;border-collapse:collapse;margin:8px 0}
+#jres td{padding:3px 0}#jres td+td{text-align:right;font-variant-numeric:tabular-nums}
+#jres h3{font-size:13px;color:#aab;margin:18px 0 6px;font-weight:600}
+#jres canvas{width:100%;display:block;background:#15151f;border-radius:8px}
+#jres .lane{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:12px}
+#jres .lane b{width:28px}#jres .lane .bar{flex:1;height:10px;background:#22222e;border-radius:5px;overflow:hidden}
+#jres .lane .bar i{display:block;height:100%;transform-origin:left;transform:scaleX(0);animation:jbar .6s ease-out forwards}
+@keyframes jbar{to{transform:none}}
+#jres .lane span{min-width:104px;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+#jres .note{color:#99a;font-size:12px;line-height:1.6;margin-top:6px}
+#jres button{margin-top:18px;width:100%;min-height:44px;border:0;border-radius:10px;background:#3b5bdb;color:#fff;font-size:15px}
+#jres .btns{display:flex;gap:8px}#jres .btns button{flex:1}#jres .btns .sub2{background:#3a3a55}`;
+    document.head.appendChild(st);
+    resEl = document.createElement('div'); resEl.id = 'jres'; document.body.appendChild(resEl);
+  }
+  const col = { S: '#ffd54f', A: '#ff8a65', B: '#64b5f6', C: '#81c784', D: '#999' }[r.rank];
+  const avg = Math.round(r.avg), best = r.prevBest;
+  let d = 1.0;                                           // ランクが出てから順に表示する
+  const nx = (x = '') => `style="animation-delay:${(d += 0.12).toFixed(2)}s;${x}"`;
+  resEl.innerHTML = `<div class="flash"></div><div class="in">
+<div class="hero"><div class="lbl">RANK</div><div class="ring" style="color:${col}"></div>
+<div class="rk" style="color:${col};text-shadow:0 0 30px ${col}88">${r.rank}</div>
+${r.fc ? `<div class="fc rv" style="animation-delay:.9s">${r.fc}</div>` : ''}</div>
+<div class="rv" ${nx()}><div class="sc">${String(r.score).padStart(7, '0')}</div>
+<div class="sub">正確度 ${r.acc.toFixed(1)}%${best ? '　自己ベスト ' + String(best.score).padStart(7, '0') + '（' + best.rank + '）' : ''}</div></div>
+<div class="rv" ${nx('text-align:center;margin-top:8px')}><span class="badge">${r.mode === 'main' ? '本番' : '練習'}</span>${r.newRec ? '<span class="nr">NEW RECORD!</span>' : ''}<h2 style="display:inline">${SONG.title.replace(/</g, '&lt;')}</h2></div>
+<table class="rv" ${nx()}>${[['PERFECT', 0, JW[0][2]], ['GREAT', 1, JW[1][2]], ['GOOD', 2, JW[2][2]], ['MISS', 3, '#8a7f95']].map(x => `<tr><td style="color:${x[2]}">${x[0]}</td><td>${r.cnt[x[1]]}</td></tr>`).join('')}
+<tr><td style="color:#aab">最大コンボ</td><td>${r.maxCombo}</td></tr></table>
+<div class="rv" ${nx()}><h3>小節ごとの出来（上ほど叩けている／下の色がミス）</h3><canvas id="jrBars" height="110"></canvas></div>
+<div class="rv" id="jrLaneWrap" ${nx()}><h3>楽器ごとの正確度</h3><div id="jrLanes"></div></div>
+<div class="rv" ${nx()}><h3>タイミングのずれ（左が早い・右が遅い）</h3><canvas id="jrHist" height="90"></canvas>
+<div class="note">平均のずれ ${(avg > 0 ? '+' : '') + avg}ms${Math.abs(avg) >= 15 ? (avg > 0 ? '（遅め）' : '（早め）') : ''}　FAST ${r.fast} / LATE ${r.late}<br>
+${r.mode === 'main' ? '' : '自己ベストは「本番」で1曲通したときに記録されます。<br>'}ずれが続くときは、設定の「判定補正」で調整できます。</div></div>
+<div class="btns rv" ${nx()}>${APP.mode === 'main' ? '<button type="button" id="jrRetry">もう一度</button>' : '<button type="button" id="jrClose">閉じる</button>'}<button type="button" class="sub2" id="jrSel">曲選択へ</button></div></div>`;
+  resEl.style.display = 'block'; resEl.scrollTop = 0;
+  { const c = resEl.querySelector('#jrClose'), rt = resEl.querySelector('#jrRetry');
+    if (c) c.onclick = hideResult; if (rt) rt.onclick = retryMain; resEl.querySelector('#jrSel').onclick = openSelect; }
+  // 楽器ごと（バーが伸びる）
+  const ld = parseFloat(resEl.querySelector('#jrLaneWrap').style.animationDelay) || 1.5;
+  resEl.querySelector('#jrLanes').innerHTML = LANES.map((l, i) => {
+    const v = r.lanes[l.id]; if (!v || !v.n) return '';
+    const a = v.acc * 100;
+    return `<div class="lane"><b style="color:${l.color}">${l.label}</b><div class="bar"><i style="width:${a.toFixed(0)}%;background:${l.color};animation-delay:${(ld + 0.2 + i * 0.06).toFixed(2)}s"></i></div><span><small style="color:#99a">${v.h || 0}/${v.n}</small>　${a.toFixed(0)}%</span></div>`;
+  }).join('');
+  requestAnimationFrame(() => {
+    const prep = c => { const dp = Math.min(2, devicePixelRatio || 1), w = c.clientWidth, h = c.height; c.width = w * dp; c.height = h * dp; c.style.height = h + 'px'; const x = c.getContext('2d'); x.scale(dp, dp); return [x, w, h]; };
+    { // 小節ごと
+      const [x, w, h] = prep(resEl.querySelector('#jrBars')), B = r.bars, n = B.length, bw = w / Math.max(1, n);
+      B.forEach((b, i) => {
+        const t = b[0] + b[1] + b[2] + b[3]; if (!t) return;
+        const ok = (b[0] + b[1] * 0.7 + b[2] * 0.4) / t, hh = h - 16;
+        x.fillStyle = ok >= 0.95 ? '#ffd54f' : ok >= 0.8 ? '#69f0ae' : ok >= 0.6 ? '#4fc3f7' : '#5c6bc0';
+        x.fillRect(i * bw + 0.5, hh - ok * (hh - 4), Math.max(1, bw - 1), ok * (hh - 4));
+        if (b[3]) { x.fillStyle = '#b05090'; x.fillRect(i * bw + 0.5, hh + 2, Math.max(1, bw - 1), Math.min(10, 3 + b[3] * 2)); }
+      });
+      x.fillStyle = '#778'; x.font = '9px system-ui'; x.textAlign = 'center';
+      for (let i = 0; i < n; i++) { const bar = r.bar0 + i + 1; if (bar % 10 === 0 || i === 0) x.fillText(String(bar), (i + 0.5) * bw, 9); }
+    }
+    { // ずれの分布
+      const [x, w, h] = prep(resEl.querySelector('#jrHist')), H = r.hist, mx = Math.max(1, ...H), bw = w / H.length;
+      H.forEach((v, i) => { const e = (i + 0.5) / H.length * 2 - 1; x.fillStyle = Math.abs(e) <= 0.3 ? '#ffe082' : Math.abs(e) <= 0.6 ? '#69f0ae' : '#4fc3f7';
+        const hh = v / mx * (h - 18); x.fillRect(i * bw + 1, h - 14 - hh, bw - 2, hh); });
+      x.fillStyle = '#fff'; x.fillRect(w / 2 - 0.5, 0, 1, h - 14);
+      x.fillStyle = '#889'; x.font = '9px system-ui'; x.textAlign = 'center';
+      x.fillText('-100ms', 18, h - 3); x.fillText('0', w / 2, h - 3); x.fillText('+100ms', w - 20, h - 3);
+    }
+  });
 }
 // MIDI接続
 (() => {
@@ -1172,6 +1441,234 @@ addEventListener('keydown', e => {
   else if (KEY_LANE[e.code] && !e.ctrlKey && !e.metaKey && !e.altKey) { keyTest = true; judgeHit(KEY_LANE[e.code], e.timeStamp || performance.now(), 100); }
 });
 seekEl.value = 1;
+
+function _oldFlow() {   // 旧版の曲選択（使わない）
+let selEl = null;
+(() => {
+  const st = document.createElement('style');
+  st.textContent = `#jsel{position:fixed;inset:0;z-index:60;background:radial-gradient(120% 80% at 50% 0%,#232347 0%,#0c0c14 70%);color:#e8e8f0;overflow:auto;-webkit-overflow-scrolling:touch;font:14px system-ui,sans-serif}
+#jsel .in{max-width:560px;margin:0 auto;padding:22px 14px 40px}
+#jsel h1{margin:0;font:italic 900 30px system-ui,sans-serif;letter-spacing:.02em;background:linear-gradient(90deg,#ffd54f,#ff8a65,#ea80fc);-webkit-background-clip:text;background-clip:text;color:transparent}
+#jsel .ms{margin:6px 0 16px;font-size:12px;color:#99a}#jsel .ms.ok{color:#8fd19e}
+#jsel .card{display:flex;align-items:center;gap:10px;padding:12px;margin:8px 0;border-radius:12px;background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.07)}
+#jsel .tt{flex:1;min-width:0}#jsel .tt b{display:block;font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#jsel .tt small{display:block;color:#99a;font-size:12px;margin-top:2px}
+#jsel .bs{font:12px ui-monospace,monospace;color:#bbc;margin-top:4px}#jsel .bs i{font:italic 900 15px system-ui;margin-left:6px;font-style:italic}
+#jsel .bt{display:flex;flex-direction:column;gap:6px}
+#jsel .bt button{min-width:72px;min-height:38px;border:0;border-radius:9px;font-size:14px;font-weight:700;color:#fff}
+#jsel .bt .m{background:linear-gradient(135deg,#ff7043,#e91e63)}#jsel .bt .p{background:#3a3a55}
+#jsel .help{color:#889;font-size:12px;line-height:1.7;margin-top:18px}
+#hdBack{min-height:32px;padding:0 10px;border:0;border-radius:8px;background:#2a2a3a;color:#dde;font-size:13px;margin-right:8px}
+#hdMode{font-size:11px;padding:2px 8px;border-radius:10px;margin-right:auto}
+#hdMode.m{background:#e91e63;color:#fff}#hdMode.p{background:#3a3a55;color:#ccd}
+body.mMain #stTempo,body.mMain #seek,body.mMain #stBar,body.mMain #reset{display:none!important}
+#jres .btns{display:flex;gap:8px}#jres .btns button{flex:1}#jres .btns .sub{background:#3a3a55}`;
+  document.head.appendChild(st);
+  // ヘッダー: 曲のプルダウンの代わりに「曲選択へ」と本番/練習の表示
+  const head = document.getElementById('head'), ss = document.getElementById('songSel');
+  ss.style.display = 'none';
+  const back = document.createElement('button'); back.id = 'hdBack'; back.type = 'button'; back.textContent = '‹ 曲選択';
+  const md = document.createElement('span'); md.id = 'hdMode';
+  head.insertBefore(md, ss); head.insertBefore(back, md);
+  back.addEventListener('click', openSelect);
+  selEl = document.createElement('div'); selEl.id = 'jsel'; document.body.appendChild(selEl);
+  addEventListener('keydown', e => { if (selEl.style.display !== 'none' && e.code === 'Space') e.stopImmediatePropagation(); }, true);
+  setInterval(() => { if (selEl.style.display !== 'none') { const m = selEl.querySelector('.ms'); if (m) setMidiLine(m); } }, 1000);
+})();
+function setMidiLine(el) {
+  el.className = 'ms' + (midiName ? ' ok' : '');
+  el.textContent = midiName ? '🥁 ' + midiName + ' 接続中' : 'ドラム未接続' + (midiErr ? '（' + midiErr + '）' : '') + '　PCではキーボード A S D F J K L ; でも叩けます';
+}
+function openSelect() {
+  if (playing) pause();
+  hideResult();
+  const best = loadBest();
+  selEl.innerHTML = `<div class="in"><h1>DrumScore</h1><div class="ms"></div>${SONG_LIST.map((s, i) => {
+    const [t, a] = s.data.title.split(' / '), b = best[s.data.title];
+    const col = b ? { S: '#ffd54f', A: '#ff8a65', B: '#64b5f6', C: '#81c784', D: '#999' }[b.rank] : '';
+    return `<div class="card"><div class="tt"><b>${t.replace(/</g, '&lt;')}</b><small>${(a || '').replace(/</g, '&lt;')}</small>
+<div class="bs">${b ? 'BEST ' + String(b.score).padStart(7, '0') + `<i style="color:${col}">${b.rank}</i>` : '未プレイ'}</div></div>
+<div class="bt"><button type="button" class="m" data-i="${i}" data-m="main">本番</button><button type="button" class="p" data-i="${i}" data-m="practice">練習</button></div></div>`;
+  }).join('')}<div class="help">本番: 1小節目からテンポ100%で通し、自己ベストを記録します。途中で一時停止しても続きから再開できます。<br>
+練習: テンポや開始位置を変えて自由に練習できます。結果は出ますが、記録には残りません。</div></div>`;
+  setMidiLine(selEl.querySelector('.ms'));
+  selEl.querySelectorAll('.bt button').forEach(b => b.addEventListener('click', () => enterSong(+b.dataset.i, b.dataset.m)));
+  selEl.style.display = 'block'; selEl.scrollTop = 0;
+}
+function enterSong(i, mode) {
+  if (APP.mode !== 'main') APP.pracScale = scale;
+  APP.mode = mode; J.on = false; J.judged = null; J.result = null;
+  changeSong(i);
+  setScale(mode === 'main' ? 1 : APP.pracScale);
+  refresh.tempo && refresh.tempo();
+  document.body.classList.toggle('mMain', mode === 'main');
+  const md = document.getElementById('hdMode'); md.className = mode === 'main' ? 'm' : 'p'; md.textContent = mode === 'main' ? '本番' : '練習';
+  selEl.style.display = 'none';
+  if (mode === 'main') { needCountIn = true; startAt(0); }   // 本番はすぐにカウントインから始める
+}
+function retryMain() {
+  hideResult(); J.on = false; J.judged = null; J.result = null;
+  if (playing) pause();
+  pausedBeat = 0; needCountIn = true; startAt(0);
+}
+}
+// ---------- 画面遷移: 曲選択（回転するホイール＋本番/練習トグル）→ プレイ → 結果 ----------
+const APP = { mode: 'practice', pracScale: scale, sel: 'main', cur: 0, tgt: 0 };
+try { const s = JSON.parse(localStorage.getItem('drumscore.sel.v1') || 'null'); if (s) { APP.sel = s.mode === 'practice' ? 'practice' : 'main'; APP.cur = APP.tgt = Math.round(s.i) || 0; } } catch (e) {}
+let selEl = null;
+(() => {
+  const st = document.createElement('style');
+  st.textContent = `#jsel{position:fixed;inset:0;z-index:60;background:radial-gradient(90% 70% at 30% 50%,#26264d 0%,#0b0b13 75%);color:#e8e8f0;overflow:hidden;font:14px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
+#jsel .ttl{position:absolute;left:16px;top:14px;font:italic 900 24px system-ui,sans-serif;background:linear-gradient(90deg,#ffd54f,#ff8a65,#ea80fc);-webkit-background-clip:text;background-clip:text;color:transparent}
+#jsel .ms{position:absolute;left:16px;top:46px;right:16px;font-size:11px;color:#99a}#jsel .ms.ok{color:#8fd19e}
+#jsel .disc{position:absolute;border-radius:50%;border:2px dashed rgba(255,255,255,.10);pointer-events:none}
+#jsel .disc2{position:absolute;border-radius:50%;border:10px solid rgba(140,158,255,.07);pointer-events:none}
+#jsel .it{position:absolute;left:0;top:0;height:56px;padding:0 16px;display:flex;flex-direction:column;justify-content:center;border-radius:14px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);white-space:nowrap;will-change:transform,opacity;cursor:pointer}
+#jsel .it b{font-size:16px}#jsel .it small{color:#99a;font-size:11px}
+#jsel .it.on{background:linear-gradient(135deg,rgba(255,112,67,.35),rgba(233,30,99,.35));border-color:#ff8a65;box-shadow:0 0 24px rgba(255,112,67,.45)}
+#jsel .bot{position:absolute;left:0;right:0;bottom:0;padding:12px 16px calc(16px + env(safe-area-inset-bottom,0px));background:linear-gradient(transparent,rgba(5,5,10,.92) 30%)}
+#jsel .info{display:flex;align-items:baseline;gap:10px;min-height:24px;margin-bottom:10px;font:13px ui-monospace,monospace;color:#bbc}
+#jsel .info i{font:italic 900 22px system-ui}
+#jsel .row{display:flex;gap:10px;align-items:center}
+#jsel .tog{position:relative;display:flex;flex:0 0 172px;height:46px;border-radius:23px;background:#24243a;padding:3px}
+#jsel .tog span{position:relative;z-index:1;flex:1;display:flex;align-items:center;justify-content:center;font-weight:700;color:#99a;transition:color .2s}
+#jsel .tog span.on{color:#fff}
+#jsel .tog .kn{position:absolute;top:3px;bottom:3px;left:3px;width:calc(50% - 3px);border-radius:20px;background:linear-gradient(135deg,#ff7043,#e91e63);transition:transform .25s cubic-bezier(.3,1.4,.5,1),background .25s}
+#jsel .tog.p .kn{transform:translateX(100%);background:#4a4a70}
+#jsel .go{flex:1;height:46px;border:0;border-radius:23px;font:italic 900 20px system-ui;color:#fff;background:linear-gradient(135deg,#ff7043,#e91e63);box-shadow:0 4px 18px rgba(233,30,99,.45)}
+#jsel .go.p{background:#3b5bdb;box-shadow:0 4px 18px rgba(59,91,219,.45)}
+#jsel .hint{font-size:11px;color:#778;margin-top:8px;line-height:1.5}
+#hdBack{min-height:32px;padding:0 10px;border:0;border-radius:8px;background:#2a2a3a;color:#dde;font-size:13px;margin-right:8px}
+#hdMode{font-size:11px;padding:2px 8px;border-radius:10px;margin-right:auto}
+#hdMode.m{background:#e91e63;color:#fff}#hdMode.p{background:#3a3a55;color:#ccd}
+body.mMain #stTempo,body.mMain #seek,body.mMain #stBar,body.mMain #reset{display:none!important}`;
+  document.head.appendChild(st);
+  // ヘッダー: 曲のプルダウンの代わりに「曲選択へ」と本番/練習の表示
+  const head = document.getElementById('head'), ss = document.getElementById('songSel');
+  ss.style.display = 'none';
+  const back = document.createElement('button'); back.id = 'hdBack'; back.type = 'button'; back.textContent = '‹ 曲選択';
+  const md = document.createElement('span'); md.id = 'hdMode';
+  head.insertBefore(md, ss); head.insertBefore(back, md);
+  back.addEventListener('click', openSelect);
+  selEl = document.createElement('div'); selEl.id = 'jsel'; document.body.appendChild(selEl);
+  selEl.innerHTML = `<div class="disc"></div><div class="disc2"></div><div class="ttl">DrumScore</div><div class="ms"></div><div class="items"></div>
+<div class="bot"><div class="info"></div><div class="row"><div class="tog"><div class="kn"></div><span data-m="main">本番</span><span data-m="practice">練習</span></div>
+<button type="button" class="go">START</button></div><div class="hint"></div></div>`;
+  const items = selEl.querySelector('.items');
+  SONG_LIST.forEach((s, i) => {
+    const [t, a] = s.data.title.split(' / ');
+    const el = document.createElement('div'); el.className = 'it'; el.dataset.i = i;
+    el.innerHTML = `<b>${t.replace(/</g, '&lt;')}</b><small>${(a || '').replace(/</g, '&lt;')}</small>`;
+    items.appendChild(el);
+  });
+  // 操作: ドラッグ・ホイール・キーで回す。タップした曲が中央へ。中央の曲をタップで開始
+  let drag = null;
+  selEl.addEventListener('pointerdown', e => {
+    if (e.target.closest('.bot')) return;
+    drag = { y: e.clientY, c: APP.cur, moved: false, it: e.target.closest('.it') };
+    try { selEl.setPointerCapture(e.pointerId); } catch (err) {}
+  });
+  selEl.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dy = e.clientY - drag.y;
+    if (Math.abs(dy) > 6) drag.moved = true;
+    if (drag.moved) { APP.cur = APP.tgt = drag.c - dy / 64; }
+  });
+  const up = () => {
+    if (!drag) return;
+    if (drag.moved) APP.tgt = Math.round(APP.cur);
+    else if (drag.it) { const i = +drag.it.dataset.i, n = SONG_LIST.length, k = ((Math.round(APP.tgt) % n) + n) % n;
+      if (i === k) startSel(); else { let df = i - k; if (df > n / 2) df -= n; if (df < -n / 2) df += n; APP.tgt = Math.round(APP.tgt) + df; } }
+    drag = null;
+  };
+  selEl.addEventListener('pointerup', up); selEl.addEventListener('pointercancel', () => { if (drag) { APP.tgt = Math.round(APP.cur); drag = null; } });
+  selEl.addEventListener('wheel', e => { e.preventDefault(); APP.tgt = Math.round(APP.tgt) + (e.deltaY > 0 ? 1 : -1); }, { passive: false });
+  addEventListener('keydown', e => {
+    if (selEl.style.display === 'none') return;
+    if (e.code === 'ArrowDown') APP.tgt = Math.round(APP.tgt) + 1;
+    else if (e.code === 'ArrowUp') APP.tgt = Math.round(APP.tgt) - 1;
+    else if (e.code === 'ArrowLeft' || e.code === 'ArrowRight' || e.code === 'Tab') setSelMode(APP.sel === 'main' ? 'practice' : 'main');
+    else if (e.code === 'Enter' || e.code === 'Space') startSel();
+    else return;
+    e.preventDefault(); e.stopImmediatePropagation();
+  }, true);
+  selEl.querySelector('.tog').addEventListener('click', e => { const s = e.target.closest('span'); setSelMode(s ? s.dataset.m : (APP.sel === 'main' ? 'practice' : 'main')); });
+  selEl.querySelector('.go').addEventListener('click', startSel);
+  let lastK = -1, lastMidi = null;
+  const loop = () => {
+    if (selEl.style.display !== 'none') {
+      APP.cur += (APP.tgt - APP.cur) * 0.18;
+      if (Math.abs(APP.tgt - APP.cur) < 0.001) APP.cur = APP.tgt;
+      const W = innerWidth, H = innerHeight, n = SONG_LIST.length, R = Math.max(260, H * 0.55), cy = H * 0.44, cx = -R + Math.min(W * 0.62, 330);
+      const disc = selEl.querySelector('.disc'), d2 = selEl.querySelector('.disc2');
+      disc.style.cssText = `left:${cx - R * 0.82}px;top:${cy - R * 0.82}px;width:${R * 1.64}px;height:${R * 1.64}px;transform:rotate(${APP.cur * 24}deg)`;
+      d2.style.cssText = `left:${cx - R * 0.7}px;top:${cy - R * 0.7}px;width:${R * 1.4}px;height:${R * 1.4}px`;
+      const step = 0.36;                              // 1曲ぶんの角度（ラジアン）
+      selEl.querySelectorAll('.it').forEach(el => {
+        let d = +el.dataset.i - APP.cur; d = ((d % n) + n) % n; if (d > n / 2) d -= n;
+        const a = d * step, x = cx + Math.cos(a) * R, y = cy + Math.sin(a) * R, ad = Math.abs(d);
+        const sc = Math.max(0.55, 1.12 - ad * 0.17);
+        el.style.transform = `translate(${x.toFixed(1)}px,${(y - 28).toFixed(1)}px) scale(${sc.toFixed(3)})`;
+        el.style.transformOrigin = 'left center';
+        el.style.opacity = Math.max(0, 1 - ad * 0.3).toFixed(3);
+        el.style.zIndex = String(100 - Math.round(ad * 10));
+        el.classList.toggle('on', ad < 0.5);
+      });
+      const k = ((Math.round(APP.tgt) % n) + n) % n;
+      if (k !== lastK || midiName !== lastMidi) { lastK = k; lastMidi = midiName; renderSelInfo(); }
+    }
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+  setSelMode(APP.sel);
+})();
+function selIdx() { const n = SONG_LIST.length; return ((Math.round(APP.tgt) % n) + n) % n; }
+function renderSelInfo() {
+  const s = SONG_LIST[selIdx()], b = loadBest()[s.data.title];
+  const col = b ? { S: '#ffd54f', A: '#ff8a65', B: '#64b5f6', C: '#81c784', D: '#999' }[b.rank] : '';
+  selEl.querySelector('.info').innerHTML = b ? `BEST ${String(b.score).padStart(7, '0')}<i style="color:${col}">${b.rank}</i><span style="color:#889">${b.acc}%</span>` : '<span style="color:#778">未プレイ</span>';
+  const m = selEl.querySelector('.ms');
+  m.className = 'ms' + (midiName ? ' ok' : '');
+  m.textContent = midiName ? '🥁 ' + midiName + ' 接続中' : 'ドラム未接続' + (midiErr ? '（' + midiErr + '）' : '') + '　PCではキーボード A S D F J K L ; でも叩けます';
+}
+function setSelMode(m) {
+  APP.sel = m;
+  const t = selEl.querySelector('.tog'), g2 = selEl.querySelector('.go');
+  t.classList.toggle('p', m === 'practice'); g2.classList.toggle('p', m === 'practice');
+  t.querySelectorAll('span').forEach(s => s.classList.toggle('on', s.dataset.m === m));
+  g2.textContent = m === 'main' ? 'START' : 'PRACTICE';
+  selEl.querySelector('.hint').textContent = m === 'main'
+    ? '本番: 1小節目からテンポ100%で通し、自己ベストを記録します。一時停止しても続きから再開できます。'
+    : '練習: テンポや開始位置を自由に変えられます。結果は出ますが、記録には残りません。';
+}
+function startSel() {
+  const i = selIdx();
+  try { localStorage.setItem('drumscore.sel.v1', JSON.stringify({ mode: APP.sel, i })); } catch (e) {}
+  enterSong(i, APP.sel);
+}
+function openSelect() {
+  if (playing) pause();
+  hideResult();
+  selEl.style.display = 'block';
+  renderSelInfo();
+}
+function enterSong(i, mode) {
+  if (APP.mode !== 'main') APP.pracScale = scale;
+  APP.mode = mode; J.on = false; J.judged = null; J.result = null;
+  changeSong(i);
+  setScale(mode === 'main' ? 1 : APP.pracScale);
+  refresh.tempo && refresh.tempo();
+  document.body.classList.toggle('mMain', mode === 'main');
+  const md = document.getElementById('hdMode'); md.className = mode === 'main' ? 'm' : 'p'; md.textContent = mode === 'main' ? '本番' : '練習';
+  selEl.style.display = 'none';
+  if (mode === 'main') { needCountIn = true; startAt(0); }   // 本番はすぐにカウントインから始める
+}
+function retryMain() {
+  hideResult(); J.on = false; J.judged = null; J.result = null;
+  if (playing) pause();
+  pausedBeat = 0; needCountIn = true; startAt(0);
+}
+openSelect();
 </script>
 
 
