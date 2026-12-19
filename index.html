@@ -1520,11 +1520,12 @@ let selEl = null;
   const st = document.createElement('style');
   st.textContent = `#jsel{position:fixed;inset:0;z-index:60;background:radial-gradient(90% 70% at 30% 50%,#26264d 0%,#0b0b13 75%);color:#e8e8f0;overflow:hidden;font:14px system-ui,sans-serif;touch-action:none;user-select:none;-webkit-user-select:none}
 #jsel .ttl{position:absolute;left:16px;top:14px;font:italic 900 24px system-ui,sans-serif;background:linear-gradient(90deg,#ffd54f,#ff8a65,#ea80fc);-webkit-background-clip:text;background-clip:text;color:transparent}
+#jsel .ttl{z-index:150}#jsel .ms{z-index:150;text-shadow:0 0 6px #0b0b13,0 0 6px #0b0b13}
 #jsel .ms{position:absolute;left:16px;top:46px;right:16px;font-size:11px;color:#99a}#jsel .ms.ok{color:#8fd19e}
 #jsel .disc{position:absolute;border-radius:50%;border:2px dashed rgba(255,255,255,.10);pointer-events:none}
 #jsel .disc2{position:absolute;border-radius:50%;border:10px solid rgba(140,158,255,.07);pointer-events:none}
 #jsel .it{position:absolute;left:0;top:0;height:56px;padding:0 16px;display:flex;flex-direction:column;justify-content:center;border-radius:14px;background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.10);white-space:nowrap;will-change:transform,opacity;cursor:pointer}
-#jsel .it b{font-size:16px}#jsel .it small{color:#99a;font-size:11px}
+#jsel .it b,#jsel .it small{display:block;overflow:hidden;text-overflow:ellipsis}#jsel .it b{font-size:16px}#jsel .it small{color:#99a;font-size:11px}
 #jsel .it.on{background:linear-gradient(135deg,rgba(255,112,67,.35),rgba(233,30,99,.35));border-color:#ff8a65;box-shadow:0 0 24px rgba(255,112,67,.45)}
 #jsel .bot{position:absolute;left:0;right:0;bottom:0;padding:12px 16px calc(16px + env(safe-area-inset-bottom,0px));background:linear-gradient(transparent,rgba(5,5,10,.92) 30%)}
 #jsel .info{display:flex;align-items:baseline;gap:10px;min-height:24px;margin-bottom:10px;font:13px ui-monospace,monospace;color:#bbc}
@@ -1537,7 +1538,10 @@ let selEl = null;
 #jsel .tog.p .kn{transform:translateX(100%);background:#4a4a70}
 #jsel .go{flex:1;height:46px;border:0;border-radius:23px;font:italic 900 20px system-ui;color:#fff;background:linear-gradient(135deg,#ff7043,#e91e63);box-shadow:0 4px 18px rgba(233,30,99,.45)}
 #jsel .go.p{background:#3b5bdb;box-shadow:0 4px 18px rgba(59,91,219,.45)}
-#jsel .hint{font-size:11px;color:#778;margin-top:8px;line-height:1.5}
+#jsel .hint{display:none}
+#jsel .ib{position:absolute;right:14px;top:14px;width:32px;height:32px;padding:0;border-radius:50%;border:1px solid rgba(255,255,255,.3);background:rgba(255,255,255,.06);color:#dde;font:italic 700 16px Georgia,serif;z-index:201}
+#jsel .pop{position:absolute;right:14px;left:14px;top:54px;max-width:380px;margin-left:auto;padding:12px 14px;border-radius:12px;background:#1c1c2c;border:1px solid rgba(255,255,255,.14);font-size:12px;line-height:1.7;color:#ccd;z-index:200;display:none;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+#jsel .pop.on{display:block}#jsel .pop b{color:#fff}
 #hdBack{min-height:32px;padding:0 10px;border:0;border-radius:8px;background:#2a2a3a;color:#dde;font-size:13px;margin-right:8px}
 #hdMode{font-size:11px;padding:2px 8px;border-radius:10px;margin-right:auto}
 #hdMode.m{background:#e91e63;color:#fff}#hdMode.p{background:#3a3a55;color:#ccd}
@@ -1551,7 +1555,7 @@ body.mMain #stTempo,body.mMain #seek,body.mMain #stBar,body.mMain #reset{display
   head.insertBefore(md, ss); head.insertBefore(back, md);
   back.addEventListener('click', openSelect);
   selEl = document.createElement('div'); selEl.id = 'jsel'; document.body.appendChild(selEl);
-  selEl.innerHTML = `<div class="disc"></div><div class="disc2"></div><div class="ttl">DrumScore</div><div class="ms"></div><div class="items"></div>
+  selEl.innerHTML = `<div class="disc"></div><div class="disc2"></div><div class="ttl">DrumScore</div><div class="ms"></div><button type="button" class="ib" aria-label="説明">i</button><div class="pop"></div><div class="items"></div>
 <div class="bot"><div class="info"></div><div class="row"><div class="tog"><div class="kn"></div><span data-m="main">本番</span><span data-m="practice">練習</span></div>
 <button type="button" class="go">START</button></div><div class="hint"></div></div>`;
   const items = selEl.querySelector('.items');
@@ -1564,7 +1568,8 @@ body.mMain #stTempo,body.mMain #seek,body.mMain #stBar,body.mMain #reset{display
   // 操作: ドラッグ・ホイール・キーで回す。タップした曲が中央へ。中央の曲をタップで開始
   let drag = null;
   selEl.addEventListener('pointerdown', e => {
-    if (e.target.closest('.bot')) return;
+    if (!e.target.closest('.ib,.pop')) selEl.querySelector('.pop').classList.remove('on');
+    if (e.target.closest('.bot,.ib,.pop')) return;
     drag = { y: e.clientY, c: APP.cur, moved: false, it: e.target.closest('.it') };
     try { selEl.setPointerCapture(e.pointerId); } catch (err) {}
   });
@@ -1594,12 +1599,13 @@ body.mMain #stTempo,body.mMain #seek,body.mMain #stBar,body.mMain #reset{display
   }, true);
   selEl.querySelector('.tog').addEventListener('click', e => { const s = e.target.closest('span'); setSelMode(s ? s.dataset.m : (APP.sel === 'main' ? 'practice' : 'main')); });
   selEl.querySelector('.go').addEventListener('click', startSel);
+  selEl.querySelector('.ib').addEventListener('click', () => { fillPop(); selEl.querySelector('.pop').classList.toggle('on'); });
   let lastK = -1, lastMidi = null;
   const loop = () => {
     if (selEl.style.display !== 'none') {
       APP.cur += (APP.tgt - APP.cur) * 0.18;
       if (Math.abs(APP.tgt - APP.cur) < 0.001) APP.cur = APP.tgt;
-      const W = innerWidth, H = innerHeight, n = SONG_LIST.length, R = Math.max(260, H * 0.55), cy = H * 0.44, cx = -R + Math.min(W * 0.62, 330);
+      const W = innerWidth, H = innerHeight, n = SONG_LIST.length, R = Math.max(260, H * 0.55), cy = H * 0.44, cx = -R + Math.min(W * 0.28, 260);
       const disc = selEl.querySelector('.disc'), d2 = selEl.querySelector('.disc2');
       disc.style.cssText = `left:${cx - R * 0.82}px;top:${cy - R * 0.82}px;width:${R * 1.64}px;height:${R * 1.64}px;transform:rotate(${APP.cur * 24}deg)`;
       d2.style.cssText = `left:${cx - R * 0.7}px;top:${cy - R * 0.7}px;width:${R * 1.4}px;height:${R * 1.4}px`;
@@ -1610,6 +1616,7 @@ body.mMain #stTempo,body.mMain #seek,body.mMain #stBar,body.mMain #reset{display
         const sc = Math.max(0.55, 1.12 - ad * 0.17);
         el.style.transform = `translate(${x.toFixed(1)}px,${(y - 28).toFixed(1)}px) scale(${sc.toFixed(3)})`;
         el.style.transformOrigin = 'left center';
+        el.style.maxWidth = Math.max(80, (W - x - 14) / sc).toFixed(0) + 'px';   // 右にはみ出さない
         el.style.opacity = Math.max(0, 1 - ad * 0.3).toFixed(3);
         el.style.zIndex = String(100 - Math.round(ad * 10));
         el.classList.toggle('on', ad < 0.5);
@@ -1629,7 +1636,15 @@ function renderSelInfo() {
   selEl.querySelector('.info').innerHTML = b ? `BEST ${String(b.score).padStart(7, '0')}<i style="color:${col}">${b.rank}</i><span style="color:#889">${b.acc}%</span>` : '<span style="color:#778">未プレイ</span>';
   const m = selEl.querySelector('.ms');
   m.className = 'ms' + (midiName ? ' ok' : '');
-  m.textContent = midiName ? '🥁 ' + midiName + ' 接続中' : 'ドラム未接続' + (midiErr ? '（' + midiErr + '）' : '') + '　PCではキーボード A S D F J K L ; でも叩けます';
+  m.textContent = midiName ? '🥁 ' + midiName + ' 接続中' : 'ドラム未接続';
+  fillPop();
+}
+function fillPop() {
+  const p = selEl.querySelector('.pop'); if (!p) return;
+  p.innerHTML = `<b>本番</b>　1小節目からテンポ100%で通し、自己ベストを記録します。一時停止しても続きから再開できます。<br>
+<b>練習</b>　テンポや開始位置を自由に変えられます。結果は出ますが、記録には残りません。<br>
+<b>操作</b>　上下にドラッグして曲を回し、中央の曲をタップかSTARTで開始します。<br>
+<b>ドラム</b>　${midiName ? midiName + ' 接続中' : '未接続' + (midiErr ? '（' + midiErr + '）' : '')}。PCではキーボードの A S D F J K L ; でも叩けます（左のレーンから順）。`;
 }
 function setSelMode(m) {
   APP.sel = m;
@@ -1637,9 +1652,6 @@ function setSelMode(m) {
   t.classList.toggle('p', m === 'practice'); g2.classList.toggle('p', m === 'practice');
   t.querySelectorAll('span').forEach(s => s.classList.toggle('on', s.dataset.m === m));
   g2.textContent = m === 'main' ? 'START' : 'PRACTICE';
-  selEl.querySelector('.hint').textContent = m === 'main'
-    ? '本番: 1小節目からテンポ100%で通し、自己ベストを記録します。一時停止しても続きから再開できます。'
-    : '練習: テンポや開始位置を自由に変えられます。結果は出ますが、記録には残りません。';
 }
 function startSel() {
   const i = selIdx();
