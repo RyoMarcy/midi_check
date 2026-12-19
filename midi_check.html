@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MIDI確認</title>
+<style>
+body{font-family:system-ui,sans-serif;background:#111;color:#eee;margin:0;padding:16px}
+h1{font-size:18px;margin:0 0 8px}
+#st{padding:8px 12px;border-radius:6px;background:#333;margin-bottom:12px}
+#st.ok{background:#1d5c2e}#st.ng{background:#7a2323}
+.big{font-size:56px;font-weight:700;line-height:1.1;min-height:64px}
+.sub{color:#9ab;margin-bottom:12px}
+table{border-collapse:collapse;margin:8px 0 16px}
+td,th{border:1px solid #444;padding:4px 10px;text-align:right}
+th{background:#222}
+#log{font:12px/1.5 monospace;height:220px;overflow:auto;background:#000;padding:8px;border-radius:6px}
+button{padding:6px 14px;margin-right:6px}
+</style></head><body>
+<h1>電子ドラム MIDI確認</h1>
+<div id="st">接続待ち…</div>
+<div class="big" id="big">—</div>
+<div class="sub" id="sub">パッドを叩くとここに表示されます</div>
+<button id="clr">集計をリセット</button>
+<table id="tb"><thead><tr><th>ノート</th><th>GM名(目安)</th><th>回数</th><th>最小vel</th><th>最大vel</th></tr></thead><tbody></tbody></table>
+<div id="log"></div>
+<script>
+const GM={35:'キック2',36:'キック',37:'サイドスティック',38:'スネア',39:'クラップ',40:'スネア(リム)',41:'ローフロアタム',42:'HH閉',43:'ハイフロアタム',44:'HHペダル',45:'ロータム',46:'HH開',47:'ミッドタム',48:'ハイミッドタム',49:'クラッシュ',50:'ハイタム',51:'ライド',52:'チャイナ',53:'ライドベル',55:'スプラッシュ',57:'クラッシュ2',59:'ライド2'};
+const st=document.getElementById('st'),big=document.getElementById('big'),sub=document.getElementById('sub'),log=document.getElementById('log'),tb=document.querySelector('#tb tbody');
+let stats={},last=0;
+function render(){
+  tb.innerHTML='';
+  Object.keys(stats).map(Number).sort((a,b)=>a-b).forEach(n=>{
+    const s=stats[n];const tr=document.createElement('tr');
+    tr.innerHTML='<td>'+n+'</td><td style="text-align:left">'+(GM[n]||'?')+'</td><td>'+s.c+'</td><td>'+s.min+'</td><td>'+s.max+'</td>';
+    tb.appendChild(tr);
+  });
+}
+function onMsg(e){
+  const [s,d1,d2]=e.data;const cmd=s&0xf0,ch=(s&0x0f)+1;
+  if(s===0xf8||s===0xfe)return; // clock / active sensing
+  const t=e.timeStamp;const dt=last?Math.round(t-last):0;
+  if(cmd===0x90&&d2>0){
+    last=t;
+    big.textContent=d1+'  '+(GM[d1]||'?');
+    sub.textContent='ベロシティ '+d2+' / ch'+ch+' / 前の打撃から '+dt+'ms';
+    const x=stats[d1]||(stats[d1]={c:0,min:127,max:0});
+    x.c++;x.min=Math.min(x.min,d2);x.max=Math.max(x.max,d2);render();
+  }
+  const line=document.createElement('div');
+  line.textContent=t.toFixed(1)+'  0x'+s.toString(16)+' '+d1+' '+d2+(cmd===0x90&&d2>0?'  ON':cmd===0x80||(cmd===0x90&&d2===0)?'  off':cmd===0xb0?'  CC':'');
+  log.appendChild(line);log.scrollTop=log.scrollHeight;
+  while(log.childNodes.length>300)log.removeChild(log.firstChild);
+}
+function attach(a){
+  let n=0;
+  a.inputs.forEach(i=>{i.onmidimessage=onMsg;n++;});
+  if(n){st.className='ok';st.textContent='接続OK: '+[...a.inputs.values()].map(i=>i.name).join(' / ');}
+  else{st.className='ng';st.textContent='MIDI入力が見つかりません。USBケーブルとドラムの電源を確認してください';}
+}
+if(!navigator.requestMIDIAccess){st.className='ng';st.textContent='このブラウザはWeb MIDI非対応です。Chrome/Edgeで、ファイルをダブルクリックして開いてください';}
+else navigator.requestMIDIAccess().then(a=>{attach(a);a.onstatechange=()=>attach(a);},err=>{st.className='ng';st.textContent='MIDIの許可が得られませんでした: '+err.message;});
+document.getElementById('clr').onclick=()=>{stats={};render();log.innerHTML='';big.textContent='—';};
+</script></body></html>
