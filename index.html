@@ -50,6 +50,15 @@
     #app { max-width: none; flex-direction: row; }
     #ctrl { flex: 0 0 min(46%, 380px); max-height: none; }
   }
+  /* タブレット: 幅の制限をなくして譜面を広く */
+  @media (min-width: 760px) and (min-height: 521px) {
+    #app { max-width: none; }
+    #ctrl { max-height: 42%; }
+  }
+  @media (orientation: landscape) and (min-width: 900px) and (min-height: 521px) {
+    #app { flex-direction: row; }
+    #ctrl { flex: 0 0 min(34%, 360px); max-height: none; }
+  }
 </style>
 
 <div id="app">
@@ -1221,7 +1230,8 @@ function draw() {
 
   // ノート（表示範囲だけ二分探索で取り出す）
   const i0 = lowerBound(NOTES, pos - below - 1), i1 = lowerBound(NOTES, pos + above + 1);
-  const cymR = Math.min(laneW * 0.32, 22);
+  const NK = Math.max(1, Math.min(2, laneW / 60));   // 広い画面ではノートも大きく
+  const cymR = Math.min(laneW * 0.32, 22 * NK);
   for (let i = i0; i < i1; i++) {
     const [nb, li, fl] = NOTES[i];
     const y = judgeY - (nb - pos) * px;
@@ -1240,7 +1250,7 @@ function draw() {
         g.beginPath(); g.arc(cx, y, cymR + 2, 0, Math.PI * 2); g.stroke();
       }
     } else {
-      const kick = lane.id === 'KICK', w = laneW * (kick ? 0.84 : 0.72), h = kick ? 20 : 16;
+      const kick = lane.id === 'KICK', w = laneW * (kick ? 0.84 : 0.72), h = (kick ? 20 : 16) * NK;
       g.fillStyle = lane.color;
       rr(cx - w / 2, y - h / 2, w, h, 7); g.fill();
       if (fl & 1) { g.strokeStyle = '#fff'; g.lineWidth = 2; rr(cx - w / 2 - 2, y - h / 2 - 2, w + 4, h + 4, 9); g.stroke(); }
@@ -1254,9 +1264,9 @@ function draw() {
   LANES.forEach((l, i) => {
     const cx = i * laneW + laneW / 2;
     g.strokeStyle = l.color; g.lineWidth = 2;
-    g.beginPath(); g.arc(cx, judgeY, Math.min(laneW * 0.34, 24), 0, Math.PI * 2); g.stroke();
+    g.beginPath(); g.arc(cx, judgeY, Math.min(laneW * 0.34, 24 * NK), 0, Math.PI * 2); g.stroke();
     g.fillStyle = '#ccc';
-    g.fillText(l.label, cx, judgeY + Math.min(laneW * 0.34, 24) + 16);
+    g.fillText(l.label, cx, judgeY + Math.min(laneW * 0.34, 24 * NK) + 16);
   });
 
   // カウントイン表示
